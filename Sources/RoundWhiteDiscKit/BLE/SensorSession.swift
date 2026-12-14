@@ -11,6 +11,9 @@ public struct NotifyEvent: Sendable {
     public let characteristic: CBUUID
     public let fragment: Data       // raw notify payload (1B seq + chunk)
     public let receivedAt: Date
+    /// True when this value is the answer to a read the app asked for, false when the sensor pushed it.
+    /// Both arrive by the same Core Bluetooth callback.
+    public let answersRead: Bool
 }
 
 public struct SensorCharacteristicSnapshot: Sendable {
@@ -682,7 +685,9 @@ extension SensorSession: CBPeripheralDelegate {
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        var answersRead = false
         if let conts = pendingReads[characteristic.uuid], !conts.isEmpty {
+            answersRead = true
             pendingReads[characteristic.uuid] = Array(conts.dropFirst())
             let pending = conts.first!
             if let error = error {
@@ -699,7 +704,7 @@ extension SensorSession: CBPeripheralDelegate {
         }
 
         guard error == nil, let value = characteristic.value else { return }
-        let event = NotifyEvent(characteristic: characteristic.uuid, fragment: value, receivedAt: Date())
+        let event = NotifyEvent(characteristic: characteristic.uuid, fragment: value, receivedAt: Date(), answersRead: answersRead)
         for cont in notifyContinuations { cont.yield(event) }
     }
 
