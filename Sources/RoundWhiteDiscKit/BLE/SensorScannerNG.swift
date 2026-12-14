@@ -221,19 +221,22 @@ public final class SensorScannerNG: NSObject, @unchecked Sendable {
         #endif
     }
 
-    // MARK: - BENCH CHECK 8 (sensor loan trial, not for a pull request)
+    // MARK: - Replacing the central manager
 
-    /// Peripherals whose link was dropped by `benchReplaceCentral`, waiting for the new manager to
+    /// Peripherals whose link was dropped by `replaceCentralManager`, waiting for the new manager to
     /// power on. Mutated only on centralQueue.
-    private var benchSwappedOut: [CBPeripheral] = []
-    private var benchLog: ((String) -> Void)?
+    private var droppedByReplacement: [CBPeripheral] = []
+    private var replacementLog: ((String) -> Void)?
 
-    /// Does a new CBCentralManager get a new background packet count from the watch's Bluetooth
-    /// service? Drops every link this manager holds, lets go of the manager and makes a new one
-    /// (without a restoration identifier: a second manager under the same one never powers on).
-    /// The old manager reports nothing further, so once the new one is powered on each dropped
-    /// peripheral is announced as disconnected and the caller's usual reconnect runs on the new one.
-    public func benchReplaceCentral(log: @escaping (String) -> Void) {
+    /// Replaces the CBCentralManager with a new one. An Apple Watch counts the packets a peripheral
+    /// pushes to an app that is behind the clock, per central manager, and closes the app's links at
+    /// about 200; a new manager starts a new count.
+    ///
+    /// Drops every link this manager holds, lets go of the manager and makes a new one (without a
+    /// restoration identifier: a second manager under the same one never powers on). The old manager
+    /// reports nothing further, so once the new one is powered on each dropped peripheral is announced
+    /// as disconnected and the caller's usual reconnect runs on the new one.
+    public func replaceCentralManager(log: @escaping (String) -> Void) {
         centralQueue.async { [weak self] in
             guard let self else { return }
             let old = self.central
@@ -243,10 +246,10 @@ public final class SensorScannerNG: NSObject, @unchecked Sendable {
             old.delegate = nil
             self.retainedPeripherals.removeAll()
             self.cancellingPeripherals.removeAll()
-            self.benchSwappedOut = held
-            self.benchLog = log
+            self.droppedByReplacement = held
+            self.replacementLog = log
             self.central = CBCentralManager(delegate: self, queue: self.centralQueue, options: nil)
-            log("[swap] old manager let go with \(held.count) peripheral(s) held; new manager made, state \(self.central.state.rawValue)")
+            log("[link] old Bluetooth manager let go with \(held.count) peripheral(s) held; new one made, state \(self.central.state.rawValue)")
         }
     }
 
@@ -265,15 +268,15 @@ public final class SensorScannerNG: NSObject, @unchecked Sendable {
 extension SensorScannerNG: CBCentralManagerDelegate {
     public func centralManagerDidUpdateState(_ central: CBCentralManager) {
         emit(.stateChanged(central.state))
-        // BENCH CHECK 8: the new manager is up; hand the dropped links to the usual reconnect.
-        if let log = benchLog {
-            log("[swap] new manager state \(central.state.rawValue)")
+        // A replacement manager is up: hand the links the old one dropped to the usual reconnect.
+        if let log = replacementLog {
+            log("[link] new Bluetooth manager state \(central.state.rawValue)")
             if central.state == .poweredOn {
-                let dropped = benchSwappedOut
-                benchSwappedOut = []
-                benchLog = nil
+                let dropped = droppedByReplacement
+                droppedByReplacement = []
+                replacementLog = nil
                 for peripheral in dropped { emit(.didDisconnect(peripheral, error: nil)) }
-                log("[swap] new manager powered on; \(dropped.count) dropped link(s) announced as disconnected")
+                log("[link] new Bluetooth manager powered on; \(dropped.count) dropped link(s) announced as disconnected")
             }
         }
     }
