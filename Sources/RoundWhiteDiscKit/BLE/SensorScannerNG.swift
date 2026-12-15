@@ -226,7 +226,7 @@ public final class SensorScannerNG: NSObject, @unchecked Sendable {
     /// Peripherals whose link was dropped by `replaceCentralManager`, waiting for the new manager to
     /// power on. Mutated only on centralQueue.
     private var droppedByReplacement: [CBPeripheral] = []
-    private var replacementLog: ((String) -> Void)?
+    private var replacementPending = false
 
     /// Replaces the CBCentralManager with a new one. An Apple Watch counts the packets a peripheral
     /// pushes to an app that is behind the clock, per central manager, and closes the app's links at
@@ -236,7 +236,7 @@ public final class SensorScannerNG: NSObject, @unchecked Sendable {
     /// restoration identifier: a second manager under the same one never powers on). The old manager
     /// reports nothing further, so once the new one is powered on each dropped peripheral is announced
     /// as disconnected and the caller's usual reconnect runs on the new one.
-    public func replaceCentralManager(log: @escaping (String) -> Void) {
+    public func replaceCentralManager() {
         centralQueue.async { [weak self] in
             guard let self else { return }
             let old = self.central
@@ -247,9 +247,9 @@ public final class SensorScannerNG: NSObject, @unchecked Sendable {
             self.retainedPeripherals.removeAll()
             self.cancellingPeripherals.removeAll()
             self.droppedByReplacement = held
-            self.replacementLog = log
+            self.replacementPending = true
             self.central = CBCentralManager(delegate: self, queue: self.centralQueue, options: nil)
-            log("[link] old Bluetooth manager let go with \(held.count) peripheral(s) held; new one made, state \(self.central.state.rawValue)")
+            BLETiming.log("[link] old Bluetooth manager let go with \(held.count) peripheral(s) held; new one made, state \(self.central.state.rawValue)")
         }
     }
 
@@ -269,14 +269,14 @@ extension SensorScannerNG: CBCentralManagerDelegate {
     public func centralManagerDidUpdateState(_ central: CBCentralManager) {
         emit(.stateChanged(central.state))
         // A replacement manager is up: hand the links the old one dropped to the usual reconnect.
-        if let log = replacementLog {
-            log("[link] new Bluetooth manager state \(central.state.rawValue)")
+        if replacementPending {
+            BLETiming.log("[link] new Bluetooth manager state \(central.state.rawValue)")
             if central.state == .poweredOn {
                 let dropped = droppedByReplacement
                 droppedByReplacement = []
-                replacementLog = nil
+                replacementPending = false
                 for peripheral in dropped { emit(.didDisconnect(peripheral, error: nil)) }
-                log("[link] new Bluetooth manager powered on; \(dropped.count) dropped link(s) announced as disconnected")
+                BLETiming.log("[link] new Bluetooth manager powered on; \(dropped.count) dropped link(s) announced as disconnected")
             }
         }
     }
