@@ -221,6 +221,38 @@ public final class SensorScannerNG: NSObject, @unchecked Sendable {
         #endif
     }
 
+    // MARK: - Replacing the central manager
+
+    /// Peripherals whose link was dropped by `replaceCentralManager`, waiting for the new manager to
+    /// power on. Mutated only on centralQueue.
+    private var droppedByReplacement: [CBPeripheral] = []
+    private var replacementPending = false
+
+    /// Replaces the CBCentralManager with a new one. An Apple Watch counts the packets a peripheral
+    /// pushes to an app that is behind the clock, per central manager, and closes the app's links at
+    /// about 200; a new manager starts a new count.
+    ///
+    /// Drops every link this manager holds, lets go of the manager and makes a new one (without a
+    /// restoration identifier: a second manager under the same one never powers on). The old manager
+    /// reports nothing further, so once the new one is powered on each dropped peripheral is announced
+    /// as disconnected and the caller's usual reconnect runs on the new one.
+    public func replaceCentralManager() {
+        centralQueue.async { [weak self] in
+            guard let self else { return }
+            let old = self.central
+            let held = Array(self.retainedPeripherals.values)
+            for peripheral in held { old.cancelPeripheralConnection(peripheral) }
+            old.stopScan()
+            old.delegate = nil
+            self.retainedPeripherals.removeAll()
+            self.cancellingPeripherals.removeAll()
+            self.droppedByReplacement = held
+            self.replacementPending = true
+            self.central = CBCentralManager(delegate: self, queue: self.centralQueue, options: nil)
+            BLETiming.log("[link] old Bluetooth manager let go with \(held.count) peripheral(s) held; new one made, state \(self.central.state.rawValue)")
+        }
+    }
+
     // MARK: - Internal: emit
 
     /// Yield an event to every subscriber. Must be called on centralQueue.
@@ -236,6 +268,17 @@ public final class SensorScannerNG: NSObject, @unchecked Sendable {
 extension SensorScannerNG: CBCentralManagerDelegate {
     public func centralManagerDidUpdateState(_ central: CBCentralManager) {
         emit(.stateChanged(central.state))
+        // A replacement manager is up: hand the links the old one dropped to the usual reconnect.
+        if replacementPending {
+            BLETiming.log("[link] new Bluetooth manager state \(central.state.rawValue)")
+            if central.state == .poweredOn {
+                let dropped = droppedByReplacement
+                droppedByReplacement = []
+                replacementPending = false
+                for peripheral in dropped { emit(.didDisconnect(peripheral, error: nil)) }
+                BLETiming.log("[link] new Bluetooth manager powered on; \(dropped.count) dropped link(s) announced as disconnected")
+            }
+        }
     }
 
     public func centralManager(
